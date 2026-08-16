@@ -9,20 +9,27 @@ namespace TradingRadar.Engine
     {
         private struct Trade { public double Price; public long Volume; public DateTime Time; public Side Aggressor; }
 
-        private const int MaxLevels = 10; // ponytail: MBP-10 cap; make configurable via RadarConfig if a deeper feed ever matters
-
         private readonly double _tick;
         private readonly TimeSpan _tradeRetention;
+        // Safety bound only, NOT a feed assumption: the ladder is however deep the feed sends.
+        // NT Brokerage/Continuum tops out near 10, Rithmic delivers 40+. Spec §47: never
+        // hardcode ladder size. 128 exists purely so a misbehaving stream cannot grow this
+        // list without limit. ponytail: raise it if a feed ever exceeds that.
+        private readonly int _maxLevels;
         // Bids kept descending by price, asks ascending — same order NT delivers by Position.
         private readonly List<DepthLevel> _bids = new List<DepthLevel>();
         private readonly List<DepthLevel> _asks = new List<DepthLevel>();
         private readonly List<Trade> _trades = new List<Trade>();
 
-        public BookMirror(double tickSize, TimeSpan tradeRetention)
+        public BookMirror(double tickSize, TimeSpan tradeRetention, int maxLevels = 128)
         {
             _tick = tickSize;
             _tradeRetention = tradeRetention;
+            _maxLevels = maxLevels < 1 ? 1 : maxLevels;
         }
+
+        // How deep this mirror will hold. Read it instead of assuming a ladder size.
+        public int MaxLevels { get { return _maxLevels; } }
 
         public TimeSpan TradeRetention { get { return _tradeRetention; } }
 
@@ -84,6 +91,10 @@ namespace TradingRadar.Engine
             _bids.Clear(); _asks.Clear();
             if (bids != null) _bids.AddRange(bids);
             if (asks != null) _asks.AddRange(asks);
+            // Same bound as the incremental path, or a snapshot could seed a deeper book
+            // than Add/Update/Remove is allowed to maintain.
+            if (_bids.Count > _maxLevels) _bids.RemoveRange(_maxLevels, _bids.Count - _maxLevels);
+            if (_asks.Count > _maxLevels) _asks.RemoveRange(_maxLevels, _asks.Count - _maxLevels);
         }
 
         public IReadOnlyList<DepthLevel> Levels(Side side) { return SideList(side); }
